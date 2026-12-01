@@ -3,20 +3,25 @@
 import { useEffect, useRef } from "react";
 import Phaser from "phaser";
 import { QuestScene } from "./QuestScene";
-import type { QuestCallbacks } from "@/lib/quest-types";
+import type { QuestCallbacks, QuestProgress } from "@/lib/quest-types";
 
 export default function QuestGame({
+  initialProgress,
+  onCollect,
   onReady,
   onInteraction,
   onStatus,
   onError,
-}: QuestCallbacks) {
+}: QuestCallbacks & { initialProgress: QuestProgress }) {
   const host = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const element = host.current;
     if (!element) return;
     let game: Phaser.Game | undefined;
-    const scene = new QuestScene({ onReady, onInteraction, onStatus, onError });
+    const scene = new QuestScene(
+      { onReady, onInteraction, onStatus, onError, onCollect },
+      initialProgress,
+    );
     try {
       game = new Phaser.Game({
         type: Phaser.AUTO,
@@ -73,7 +78,7 @@ export default function QuestGame({
       element.removeEventListener("blur", resetKeys);
       game?.destroy(true);
     };
-  }, [onReady, onInteraction, onStatus, onError]);
+  }, [onReady, onInteraction, onStatus, onError, onCollect, initialProgress]);
 
   return (
     <div

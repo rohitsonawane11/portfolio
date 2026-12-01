@@ -570,7 +570,7 @@ test("mobile play supports multitouch, rotation, panels, and exit restoration", 
   await page.setViewportSize({ width: 844, height: 390 });
   await expect
     .poll(async () => Number(await canvas.getAttribute("width")))
-    .toBeGreaterThan(780);
+    .toBeGreaterThan(400);
   await expect
     .poll(
       async () =>
@@ -751,5 +751,164 @@ test("thumb pad slides between directions, cancels cleanly, and fits small phone
   await expect(canvas).toHaveAttribute("data-grounded", "false");
   await expect(canvas).toHaveAttribute("data-grounded", "true");
   await page.screenshot({ path: "test-results/play-small-phone.png" });
+  await context.close();
+});
+
+test("mobile controls fit dedicated areas in portrait, landscape, and tablets", async ({
+  browser,
+  baseURL,
+}) => {
+  const context = await browser.newContext({
+    baseURL,
+    viewport: { width: 320, height: 568 },
+    hasTouch: true,
+    isMobile: true,
+  });
+  const page = await context.newPage();
+  await page.goto("/");
+  await page.getByRole("button", { name: "Play mini game" }).tap();
+  const canvas = page.locator("canvas");
+  await expect(canvas).toHaveAttribute("data-grounded", "true");
+  const hint = page.getByText("Rotate for a wider view", { exact: true });
+  await expect(hint).toBeVisible();
+  for (const viewport of [
+    { width: 320, height: 568 },
+    { width: 390, height: 844 },
+    { width: 568, height: 320 },
+    { width: 844, height: 390 },
+    { width: 768, height: 1024 },
+    { width: 1024, height: 768 },
+  ]) {
+    await page.setViewportSize(viewport);
+    await expect
+      .poll(
+        async () =>
+          Number(await canvas.getAttribute("width")) -
+          (await page.locator(".game-canvas").evaluate((el) => el.clientWidth)),
+      )
+      .toBe(0);
+    await expect(canvas).toHaveAttribute("data-grounded", "true");
+    const stage = (await page.locator(".game-stage").boundingBox())!;
+    expect(stage.height).toBeGreaterThan(180);
+    expect(stage.width).toBeGreaterThan(260);
+    for (const name of [
+      "left in game",
+      "right in game",
+      "jump in game",
+      "Explore",
+      "Checkpoints",
+      "Pause adventure",
+      "Enable sound",
+      "Exit",
+    ]) {
+      const button = page.getByRole("button", { name, exact: true });
+      await expect(async () => {
+        const box = (await button.boundingBox())!;
+        expect(box).not.toBeNull();
+        const minimum = name.includes("in game") ? 56 : 44;
+        expect(box.width, name).toBeGreaterThanOrEqual(minimum);
+        expect(box.height, name).toBeGreaterThanOrEqual(minimum);
+        expect(box.x, name).toBeGreaterThanOrEqual(0);
+        expect(box.y, name).toBeGreaterThanOrEqual(0);
+        expect(box.x + box.width, name).toBeLessThanOrEqual(viewport.width);
+        expect(box.y + box.height, name).toBeLessThanOrEqual(viewport.height);
+        expect(
+          box.x + box.width <= stage.x ||
+            box.x >= stage.x + stage.width ||
+            box.y + box.height <= stage.y ||
+            box.y >= stage.y + stage.height,
+          name + " must not cover the scene",
+        ).toBe(true);
+      }).toPass();
+    }
+    expect(
+      await page
+        .locator(".mobile-play")
+        .evaluate(
+          (el) =>
+            el.scrollHeight <= el.clientHeight &&
+            el.scrollWidth <= el.clientWidth,
+        ),
+    ).toBe(true);
+    if (viewport.width > viewport.height) await expect(hint).toBeHidden();
+    else await expect(hint).toBeVisible();
+    await page.screenshot({
+      path: `test-results/mobile-game-${viewport.width}x${viewport.height}.png`,
+    });
+    if (viewport.width === 568) {
+      await page
+        .getByRole("button", { name: "Checkpoints", exact: true })
+        .tap();
+      await page.getByRole("button", { name: "Clinzo360", exact: true }).tap();
+      await page.getByRole("button", { name: "Explore", exact: true }).tap();
+      const dialog = page.locator(".quest-dialog");
+      await expect(dialog).toBeVisible();
+      const bounds = (await dialog.boundingBox())!;
+      expect(bounds.y).toBeGreaterThanOrEqual(0);
+      expect(bounds.y + bounds.height).toBeLessThanOrEqual(viewport.height);
+      await page.screenshot({ path: "test-results/mobile-dialog-568x320.png" });
+      await dialog.getByRole("button", { name: "Close panel" }).tap();
+    }
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole("button", { name: "Dismiss rotation hint" }).tap();
+  await expect(hint).toHaveCount(0);
+  await page.getByRole("button", { name: "Exit", exact: true }).tap();
+  await page.getByRole("button", { name: "Play mini game" }).tap();
+  await expect(canvas).toHaveAttribute("data-grounded", "true");
+  await expect(hint).toHaveCount(0);
+  await context.close();
+});
+
+test("rotation clears held touch controls and preserves pause and sound", async ({
+  browser,
+  baseURL,
+}) => {
+  const context = await browser.newContext({
+    baseURL,
+    viewport: { width: 390, height: 844 },
+    hasTouch: true,
+    isMobile: true,
+  });
+  const page = await context.newPage();
+  await page.goto("/");
+  await page.getByRole("button", { name: "Play mini game" }).tap();
+  const canvas = page.locator("canvas");
+  await expect(canvas).toHaveAttribute("data-grounded", "true");
+  const right = page.getByRole("button", { name: "right in game" });
+  const box = (await right.boundingBox())!;
+  const cdp = await context.newCDPSession(page);
+  await cdp.send("Input.dispatchTouchEvent", {
+    type: "touchStart",
+    touchPoints: [
+      { id: 1, x: box.x + box.width / 2, y: box.y + box.height / 2 },
+    ],
+  });
+  await expect(right).toHaveAttribute("data-active", "true");
+  await page.setViewportSize({ width: 844, height: 390 });
+  await expect(right).toHaveAttribute("data-active", "false");
+  await expect(canvas).toHaveAttribute("data-grounded", "true");
+  const x = Number(await canvas.getAttribute("data-player-x"));
+  await cdp.send("Input.dispatchTouchEvent", {
+    type: "touchEnd",
+    touchPoints: [],
+  });
+  await page.evaluate(async () => {
+    for (let i = 0; i < 15; i++) await new Promise(requestAnimationFrame);
+  });
+  expect(
+    Math.abs(Number(await canvas.getAttribute("data-player-x")) - x),
+  ).toBeLessThan(10);
+  await page.getByRole("button", { name: "Enable sound" }).tap();
+  await page.getByRole("button", { name: "Pause adventure" }).tap();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(right).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Mute sound" })).toBeVisible();
+  await expect(page.locator(".pause-overlay")).toBeVisible();
+  await page
+    .locator(".pause-overlay")
+    .getByRole("button", { name: "Resume adventure" })
+    .tap();
+  await expect(right).toBeEnabled();
   await context.close();
 });

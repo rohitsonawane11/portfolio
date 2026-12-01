@@ -15,6 +15,7 @@ export function TouchControls({
   onTouch: (action: TouchAction, pressed: boolean) => void;
 }) {
   const pointer = useRef<number | null>(null);
+  const jumpPointer = useRef<number | null>(null);
   const [direction, setDirection] = useState<Direction | null>(null);
   const [jumping, setJumping] = useState(false);
   const move = (next: Direction | null) => {
@@ -43,7 +44,7 @@ export function TouchControls({
 
   return (
     <div className="touch-controls">
-      <div className="thumb-group">
+      <div className="thumb-group move-group">
         <div
           className="touch-dpad"
           role="group"
@@ -86,6 +87,7 @@ export function TouchControls({
               ) : (
                 <ArrowRight size={30} />
               )}
+              <span>{contentLabels[action]}</span>
             </button>
           ))}
         </div>
@@ -98,25 +100,33 @@ export function TouchControls({
           aria-label="jump in game"
           data-active={jumping}
           onPointerDown={(event) => {
+            if (disabled || jumpPointer.current !== null) return;
+            jumpPointer.current = event.pointerId;
             event.preventDefault();
             event.currentTarget.setPointerCapture(event.pointerId);
             setJumping(true);
             onTouch("jump", true);
           }}
-          onPointerUp={() => {
+          onPointerUp={(event) => {
+            if (jumpPointer.current !== event.pointerId) return;
+            jumpPointer.current = null;
             setJumping(false);
             onTouch("jump", false);
           }}
-          onPointerCancel={() => {
+          onPointerCancel={(event) => {
+            if (jumpPointer.current !== event.pointerId) return;
+            jumpPointer.current = null;
             setJumping(false);
             onTouch("jump", false);
           }}
-          onLostPointerCapture={() => {
+          onLostPointerCapture={(event) => {
+            if (jumpPointer.current !== event.pointerId) return;
+            jumpPointer.current = null;
             setJumping(false);
             onTouch("jump", false);
           }}
           onKeyDown={(event) => {
-            if ([" ", "Enter"].includes(event.key)) {
+            if ([" ", "Enter"].includes(event.key) && !event.repeat) {
               event.preventDefault();
               setJumping(true);
               onTouch("jump", true);

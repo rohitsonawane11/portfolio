@@ -1,11 +1,20 @@
 import Phaser from "phaser";
-import { checkpoints, type CheckpointId } from "@/data/portfolio";
+import {
+  checkpoints,
+  questTokens,
+  type QuestTokenId,
+  type CheckpointId,
+} from "@/data/portfolio";
 import { playerSprite } from "@/lib/player-sprite";
 import type {
   QuestCallbacks,
+  QuestProgress,
   QuestHandle,
   TouchAction,
 } from "@/lib/quest-types";
+
+import { questPlatforms, questCoins } from "@/lib/quest-world";
+import { JumpInput } from "@/lib/jump-input";
 
 const WORLD_WIDTH = 5000;
 
@@ -37,7 +46,10 @@ export class QuestScene extends Phaser.Scene {
   private nearby: CheckpointId | null = null;
   private collected = new Set<number>();
   private touchState = { left: false, right: false, jump: false };
-  private jumpQueued = false;
+  private jumpInput = new JumpInput();
+  private tokens = new Set<QuestTokenId>();
+  private discovered = new Set<CheckpointId>();
+  private discoveryFlags = new Map<CheckpointId, Phaser.GameObjects.Text>();
   private position = 160;
   private audioContext?: AudioContext;
   private lastStatus = "";
@@ -45,8 +57,18 @@ export class QuestScene extends Phaser.Scene {
   private wasGrounded = true;
   private landingUntil = 0;
 
-  constructor(private callbacks: QuestCallbacks) {
+  constructor(
+    private callbacks: QuestCallbacks,
+    initialProgress: QuestProgress,
+  ) {
     super("RohitQuest");
+    this.collected = new Set(initialProgress.coins);
+    this.tokens = new Set(initialProgress.tokens);
+    this.discovered = new Set(initialProgress.landmarks);
+    const resume = checkpoints.find(
+      ({ id }) => id === initialProgress.lastLandmark,
+    );
+    this.position = resume ? resume.x - 85 : 160;
     this.reducedMotion = window.matchMedia(
       "(prefers-reduced-motion: reduce)",
     ).matches;
@@ -74,7 +96,7 @@ export class QuestScene extends Phaser.Scene {
     this.floor = height - 62;
     this.lastStatus = "";
     this.nearby = null;
-    this.jumpQueued = false;
+    this.jumpInput.clear();
     this.paused = false;
     this.wasGrounded = true;
     this.landingUntil = 0;
@@ -106,18 +128,14 @@ export class QuestScene extends Phaser.Scene {
       ground.fillStyle(0xc08b57).fillRect(x + 5, this.floor + 36, 7, 6);
       ground.fillStyle(0x4d9d49).fillRect(x, this.floor + 5, 15, 9);
     }
+    this.discoveryFlags.clear();
     const platforms = this.physics.add.staticGroup();
     const groundBody = this.add
       .rectangle(WORLD_WIDTH / 2, this.floor + 35, WORLD_WIDTH, 70)
       .setVisible(false);
     platforms.add(groundBody);
-    for (const [x, y] of [
-      [670, this.floor - 130],
-      [1190, this.floor - 150],
-      [2200, this.floor - 125],
-      [3180, this.floor - 145],
-      [4140, this.floor - 135],
-    ]) {
+    for (const { x, rise } of questPlatforms) {
+      const y = this.floor - rise;
       const platform = this.add
         .rectangle(x, y, 140, 20, 0x9b704c)
         .setStrokeStyle(3, 0x425d39);
@@ -126,6 +144,17 @@ export class QuestScene extends Phaser.Scene {
     }
 
     for (const checkpoint of checkpoints) {
+      const flag = this.add
+        .text(checkpoint.x + 70, this.floor - 125, "✓", {
+          fontFamily: "sans-serif",
+          fontSize: "24px",
+          color: "#fff1a5",
+          backgroundColor: "#173825",
+          padding: { x: 5, y: 2 },
+        })
+        .setDepth(6)
+        .setVisible(this.discovered.has(checkpoint.id));
+      this.discoveryFlags.set(checkpoint.id, flag);
       if (checkpoint.id === "clinzo360" || checkpoint.id === "openforms") {
         const building = this.add
           .image(
@@ -217,26 +246,44 @@ export class QuestScene extends Phaser.Scene {
       );
     this.physics.add.collider(this.player, platforms);
     const coins = this.physics.add.staticGroup();
-    for (let i = 0; i < 28; i++) {
-      if (this.collected.has(i)) continue;
-      const x = 470 + i * 150;
+    for (const { id, x, rise } of questCoins) {
+      if (this.collected.has(id)) continue;
       const coin = this.add
-        .rectangle(
-          x,
-          this.floor - 55 - (i % 3 === 1 ? 45 : 0),
-          13,
-          19,
-          0xf8c84e,
-        )
+        .rectangle(x, this.floor - rise, 13, 19, 0xf8c84e)
         .setStrokeStyle(3, 0x8a5e28)
-        .setData("coinId", i);
+        .setData("coinId", id);
       coins.add(coin);
     }
     this.physics.add.overlap(this.player, coins, (_player, item) => {
       const coin = item as Phaser.GameObjects.Rectangle;
-      this.collected.add(coin.getData("coinId") as number);
+      const id = coin.getData("coinId") as number;
+      if (this.collected.has(id)) return;
+      this.collected.add(id);
+      this.pickupEffect(coin.x, coin.y, 0xffdf70);
       coin.destroy();
       this.playChime();
+      this.callbacks.onCollect({ kind: "coin", id });
+    });
+    const tokens = this.physics.add.staticGroup();
+    for (const token of questTokens) {
+      if (this.tokens.has(token.id)) continue;
+      const platform = questPlatforms.find(({ x }) => x === token.platformX)!;
+      const gem = this.add
+        .star(platform.x, this.floor - platform.rise - 42, 4, 10, 23, 0x86f2e1)
+        .setStrokeStyle(3, 0x124a50)
+        .setDepth(6)
+        .setData("tokenId", token.id);
+      tokens.add(gem);
+    }
+    this.physics.add.overlap(this.player, tokens, (_player, item) => {
+      const gem = item as Phaser.GameObjects.Star;
+      const id = gem.getData("tokenId") as QuestTokenId;
+      if (this.tokens.has(id)) return;
+      this.tokens.add(id);
+      this.pickupEffect(gem.x, gem.y, 0x86f2e1);
+      gem.destroy();
+      this.playChime(880);
+      this.callbacks.onCollect({ kind: "token", id });
     });
 
     const keyboard = this.input.keyboard!;
@@ -247,8 +294,8 @@ export class QuestScene extends Phaser.Scene {
     // Momentary actions listen for the DOM event rather than polling JustDown:
     // Phaser clears a key's just-down flag on keyup, so a tap whose keydown and
     // keyup land in the same frame is otherwise swallowed entirely.
-    keyboard.on("keydown-SPACE", () => {
-      if (!this.paused) this.jumpQueued = true;
+    keyboard.on("keydown-SPACE", (event: KeyboardEvent) => {
+      if (!this.paused && !event.repeat) this.jumpInput.press(this.time.now);
     });
     const interact = () => {
       if (this.nearby) this.activate(this.nearby);
@@ -265,9 +312,20 @@ export class QuestScene extends Phaser.Scene {
     this.cameras.main.setDeadzone(width * 0.32, height);
 
     const handle: QuestHandle = {
+      discover: (id) => {
+        if (this.discovered.has(id)) return;
+        this.discovered.add(id);
+        const flag = this.discoveryFlags.get(id);
+        flag?.setVisible(true);
+        if (flag) this.pickupEffect(flag.x, flag.y, 0xffdf70);
+        this.playChime(780);
+      },
       travel: (id) => {
         const checkpoint = checkpoints.find((item) => item.id === id);
         if (!checkpoint) return;
+        this.jumpInput.clear();
+        this.input.keyboard?.resetKeys();
+        this.touchState = { left: false, right: false, jump: false };
         this.player
           .setPosition(checkpoint.x - 85, this.floor - 50)
           .setVelocity(0);
@@ -275,7 +333,7 @@ export class QuestScene extends Phaser.Scene {
       },
       pause: (paused) => {
         this.paused = paused;
-        this.jumpQueued = false;
+        this.jumpInput.clear();
         this.player.setVelocityX(0);
         this.input.keyboard?.resetKeys();
         this.touchState = { left: false, right: false, jump: false };
@@ -294,7 +352,7 @@ export class QuestScene extends Phaser.Scene {
         // Like keyboard taps, touch taps may begin and end between frames.
         // Queue the press so pointerup cannot swallow a quick jump.
         if (action === "jump") {
-          if (pressed && !this.paused) this.jumpQueued = true;
+          if (pressed && !this.paused) this.jumpInput.press(this.time.now);
           return;
         }
         this.touchState[action] = pressed;
@@ -362,7 +420,23 @@ export class QuestScene extends Phaser.Scene {
     this.callbacks.onInteraction(id);
   }
 
-  private playChime() {
+  private pickupEffect(x: number, y: number, color: number) {
+    if (this.reducedMotion) return;
+    for (let i = 0; i < 6; i++) {
+      const spark = this.add.rectangle(x, y, 5, 5, color).setDepth(8);
+      const angle = (i / 6) * Math.PI * 2;
+      this.tweens.add({
+        targets: spark,
+        x: x + Math.cos(angle) * 34,
+        y: y + Math.sin(angle) * 34,
+        alpha: 0,
+        duration: 420,
+        onComplete: () => spark.destroy(),
+      });
+    }
+  }
+
+  private playChime(frequency = 660) {
     if (this.muted) return;
     try {
       this.audioContext ??= new AudioContext();
@@ -370,9 +444,12 @@ export class QuestScene extends Phaser.Scene {
       const oscillator = this.audioContext.createOscillator();
       const gain = this.audioContext.createGain();
       oscillator.type = "sine";
-      oscillator.frequency.setValueAtTime(660, this.audioContext.currentTime);
+      oscillator.frequency.setValueAtTime(
+        frequency,
+        this.audioContext.currentTime,
+      );
       oscillator.frequency.exponentialRampToValueAtTime(
-        990,
+        frequency * 1.5,
         this.audioContext.currentTime + 0.1,
       );
       gain.gain.setValueAtTime(0.045, this.audioContext.currentTime);
@@ -397,11 +474,9 @@ export class QuestScene extends Phaser.Scene {
       this.keys.right.isDown || this.keys.d.isDown || this.touchState.right;
     this.player.setVelocityX(left ? -260 : right ? 260 : 0);
     if (left || right) this.player.setFlipX(left);
-    if ((this.jumpQueued || this.touchState.jump) && body.blocked.down) {
+    if (this.jumpInput.update(time, body.blocked.down)) {
       this.player.setVelocityY(-600);
-      this.touchState.jump = false;
     }
-    this.jumpQueued = false;
 
     // The sheet is drawn facing right; setFlipX above covers the other way.
     const grounded = body.blocked.down;
@@ -441,6 +516,10 @@ export class QuestScene extends Phaser.Scene {
     this.game.canvas.dataset.grounded = String(body.blocked.down);
     this.game.canvas.dataset.anim =
       this.player.anims.currentAnim?.key.replace("player-", "") ?? "none";
+    this.game.canvas.dataset.tokens = String(this.tokens.size);
+    this.game.canvas.dataset.discoveries = String(this.discovered.size);
+    this.game.canvas.dataset.playerVy = String(Math.round(body.velocity.y));
+    this.game.canvas.dataset.floor = String(this.floor);
     this.game.canvas.dataset.frame = String(this.player.frame.name);
   }
 }

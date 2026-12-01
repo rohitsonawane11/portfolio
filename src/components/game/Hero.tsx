@@ -14,17 +14,34 @@ import {
   Play,
   Volume2,
   VolumeX,
+  X,
+  Smartphone,
 } from "lucide-react";
 import {
   checkpoints,
   profile,
   contentLabels,
+  questCopy,
+  questTokens,
   type CheckpointId,
 } from "@/data/portfolio";
-import type { QuestHandle, QuestStatus, TouchAction } from "@/lib/quest-types";
+import type {
+  QuestHandle,
+  QuestStatus,
+  QuestProgress,
+  TouchAction,
+} from "@/lib/quest-types";
 import { QuestPanel } from "./QuestPanel";
 import { GameErrorBoundary } from "./GameErrorBoundary";
 import { TouchControls } from "@/components/game/TouchControls";
+import { QuestJournal } from "@/components/game/QuestJournal";
+import {
+  emptyProgress,
+  readProgress,
+  saveProgress,
+  questComplete,
+  type CollectibleEvent,
+} from "@/lib/quest-progress";
 import { lockPageScroll } from "@/lib/scroll-lock";
 
 const QuestGame = dynamic(() => import("./QuestGame"), { ssr: false });
@@ -32,6 +49,8 @@ const QuestGame = dynamic(() => import("./QuestGame"), { ssr: false });
 export function Hero() {
   const [playing, setPlaying] = useState(false);
   const [mobilePlay, setMobilePlay] = useState(false);
+  const [rotateHintDismissed, setRotateHintDismissed] = useState(false);
+  const [controlsVersion, setControlsVersion] = useState(0);
   const [showCheckpoints, setShowCheckpoints] = useState(false);
   const playButton = useRef<HTMLElement | null>(null);
   const playView = useRef<HTMLElement | null>(null);
@@ -45,6 +64,45 @@ export function Hero() {
     checkpoint: "Welcome Meadows",
     prompt: null,
   });
+  const [progress, setProgress] = useState<QuestProgress>(emptyProgress);
+  const [initialProgress, setInitialProgress] =
+    useState<QuestProgress>(emptyProgress);
+  const progressRef = useRef<QuestProgress>(emptyProgress());
+  const loadedProgress = useRef(false);
+  const [notice, setNotice] = useState<{
+    text: string;
+    complete: boolean;
+  } | null>(null);
+  const commitProgress = useCallback(
+    (next: QuestProgress, message?: string) => {
+      const completedNow =
+        !questComplete(progressRef.current) && questComplete(next);
+      progressRef.current = next;
+      setProgress(next);
+      saveProgress(next);
+      if (completedNow || message)
+        setNotice({
+          text: completedNow ? questCopy.celebration : message!,
+          complete: completedNow,
+        });
+    },
+    [],
+  );
+  const onCollect = useCallback(
+    (event: CollectibleEvent) => {
+      const current = progressRef.current;
+      if (event.kind === "coin") {
+        if (!current.coins.includes(event.id))
+          commitProgress({ ...current, coins: [...current.coins, event.id] });
+      } else if (!current.tokens.includes(event.id)) {
+        commitProgress(
+          { ...current, tokens: [...current.tokens, event.id] },
+          `${questCopy.tokenFound}: ${questTokens.find((token) => token.id === event.id)?.name}`,
+        );
+      }
+    },
+    [commitProgress],
+  );
   const handle = useRef<QuestHandle | null>(null);
   const shell = useRef<HTMLDivElement>(null);
   const mutedRef = useRef(true);
@@ -55,12 +113,31 @@ export function Hero() {
     api.mute(mutedRef.current);
     api.pause(pausedRef.current || !!panelRef.current);
     setReady(true);
+    // Scene restarts clear input; remount the controls to release captured pointers
+    // and reset pressed visuals after a real canvas resize.
+    setControlsVersion((version) => version + 1);
   }, []);
-  const onInteraction = useCallback((id: CheckpointId) => {
-    handle.current?.pause(true);
-    panelRef.current = id;
-    setPanel(id);
-  }, []);
+  const onInteraction = useCallback(
+    (id: CheckpointId) => {
+      const current = progressRef.current;
+      const first = !current.landmarks.includes(id);
+      commitProgress(
+        {
+          ...current,
+          landmarks: first ? [...current.landmarks, id] : current.landmarks,
+          lastLandmark: id,
+        },
+        first
+          ? `${questCopy.landmarkFound}: ${checkpoints.find((point) => point.id === id)?.label}`
+          : undefined,
+      );
+      handle.current?.discover(id);
+      handle.current?.pause(true);
+      panelRef.current = id;
+      setPanel(id);
+    },
+    [commitProgress],
+  );
   const onError = useCallback(() => {
     setMobilePlay(false);
     setFailed(true);
@@ -73,6 +150,14 @@ export function Hero() {
     setPanel(null);
     handle.current?.pause(pausedRef.current);
   }, []);
+  useEffect(() => {
+    if (!notice || panel || paused || !playing) return;
+    const timeout = window.setTimeout(
+      () => setNotice(null),
+      notice.complete ? 8000 : 5000,
+    );
+    return () => window.clearTimeout(timeout);
+  }, [notice, panel, paused, playing]);
   useEffect(() => {
     if (!playing || ready) return;
     const timeout = window.setTimeout(onError, 25000);
@@ -138,6 +223,18 @@ export function Hero() {
     handle.current = null;
   };
   const start = (event: { currentTarget: HTMLElement }) => {
+    if (!loadedProgress.current) {
+      progressRef.current = readProgress();
+      loadedProgress.current = true;
+    }
+    setProgress(progressRef.current);
+    setInitialProgress(progressRef.current);
+    setNotice({
+      text: progressRef.current.lastLandmark
+        ? questCopy.resumed
+        : questCopy.objective,
+      complete: false,
+    });
     playButton.current = event.currentTarget;
     setMobilePlay(
       window.matchMedia("(max-width: 1000px), (pointer: coarse)").matches,
@@ -225,6 +322,17 @@ export function Hero() {
             </span>
           </div>
           <div className="hud-actions">
+            {mobilePlay && playing && (
+              <button
+                className="checkpoint-toggle"
+                disabled={!ready}
+                aria-expanded={showCheckpoints}
+                aria-controls="checkpoint-choices"
+                onClick={() => setShowCheckpoints(!showCheckpoints)}
+              >
+                {contentLabels.checkpoints}
+              </button>
+            )}
             <span className="hud-stars" aria-label="Three decorative stars">
               ★ ★ ★
             </span>
@@ -247,6 +355,7 @@ export function Hero() {
                   title={muted ? "Sound off" : "Sound on"}
                 >
                   {muted ? <VolumeX size={18} /> : <Volume2 size={18} />}
+                  {mobilePlay && <span>{contentLabels.sound}</span>}
                 </button>
                 <button
                   className="hud-button"
@@ -257,6 +366,11 @@ export function Hero() {
                   }}
                 >
                   {paused ? <Play size={17} /> : <Pause size={17} />}
+                  {mobilePlay && (
+                    <span>
+                      {paused ? contentLabels.resume : contentLabels.pause}
+                    </span>
+                  )}
                 </button>
               </>
             )}
@@ -352,16 +466,27 @@ export function Hero() {
             <div className="static-ground" aria-hidden="true" />
           </>
         )}
-        {playing && mobilePlay && (
-          <div className="mobile-stage-heading">
-            <span>{contentLabels.gameTitle}</span>
-            <h2>{status.checkpoint}</h2>
+        {playing && mobilePlay && !rotateHintDismissed && (
+          <div className="rotation-hint">
+            <Smartphone size={18} aria-hidden="true" />
+            <span>{contentLabels.rotateHint}</span>
+            <button
+              aria-label={contentLabels.dismissRotateHint}
+              onClick={() => {
+                setRotateHintDismissed(true);
+                focusGame();
+              }}
+            >
+              <X size={18} />
+            </button>
           </div>
         )}
         <div className={playing ? "game-stage" : "game-stage-hidden"}>
           {playing && (
             <GameErrorBoundary onError={onError}>
               <QuestGame
+                initialProgress={initialProgress}
+                onCollect={onCollect}
                 onReady={onReady}
                 onInteraction={onInteraction}
                 onStatus={setStatus}
@@ -421,6 +546,22 @@ export function Hero() {
           <p className="mobile-play-hint">{contentLabels.playHint}</p>
         )}
       </div>
+      {playing && (
+        <div
+          className="quest-progress-strip"
+          data-complete={questComplete(progress)}
+          data-celebrating={notice?.complete && !panel}
+        >
+          <strong>
+            {questComplete(progress)
+              ? `✦ ${questCopy.complete}`
+              : `${progress.landmarks.length}/6 ${questCopy.landmarks} · ${progress.tokens.length}/3 ${questCopy.tokens}`}
+          </strong>
+          <span role="status" aria-live="polite">
+            {!panel && notice ? notice.text : questCopy.objective}
+          </span>
+        </div>
+      )}
       <div className="controls-bar" id="game-controls">
         <span>
           <span className="live-dot" />{" "}
@@ -459,46 +600,47 @@ export function Hero() {
               <button
                 className="touch-interact"
                 aria-label={contentLabels.interact}
+                aria-describedby="explore-hint"
                 disabled={!ready || paused || !!panel || !status.prompt}
                 onClick={() => handle.current?.interact()}
               >
-                {status.prompt
-                  ? `${contentLabels.interact} ${checkpoints.find((point) => point.id === status.prompt)?.short}`
-                  : contentLabels.findLandmark}
+                {contentLabels.interact}
                 <ChevronRight size={17} />
               </button>
-              <button
-                className="checkpoint-toggle"
-                disabled={!ready}
-                aria-expanded={showCheckpoints}
-                aria-controls="checkpoint-choices"
-                onClick={() => setShowCheckpoints(!showCheckpoints)}
-              >
-                {contentLabels.checkpoints}
-              </button>
+              <span id="explore-hint" className="explore-hint">
+                {status.prompt
+                  ? checkpoints.find((point) => point.id === status.prompt)
+                      ?.short
+                  : contentLabels.findLandmark}
+              </span>
             </div>
           )}
-          <div
-            id="checkpoint-choices"
-            className={`checkpoint-bar ${showCheckpoints ? "is-expanded" : ""}`}
-          >
-            <span className="small-label">JUMP TO</span>
-            {checkpoints.map((point) => (
-              <button
-                key={point.id}
-                onClick={() => {
-                  pause(false);
-                  handle.current?.travel(point.id);
-                  setShowCheckpoints(false);
-                  focusGame();
-                }}
-              >
-                {point.short}
-              </button>
-            ))}
-          </div>
+          <QuestJournal
+            key={showCheckpoints ? "expanded" : "collapsed"}
+            progress={progress}
+            expanded={showCheckpoints}
+            ready={ready}
+            onTravel={(id) => {
+              pause(false);
+              handle.current?.travel(id);
+              setControlsVersion((version) => version + 1);
+              setShowCheckpoints(false);
+              focusGame();
+            }}
+            onReset={() => {
+              handle.current?.pause(true);
+              handle.current = null;
+              const fresh = emptyProgress();
+              commitProgress(fresh, questCopy.resetDone);
+              setInitialProgress(fresh);
+              setReady(false);
+              pausedRef.current = false;
+              setPaused(false);
+              setShowCheckpoints(false);
+            }}
+          />
           <TouchControls
-            key={ready && !paused && !panel ? "active" : "inactive"}
+            key={`${controlsVersion}-${ready && !paused && !panel ? "active" : "inactive"}`}
             disabled={!ready || paused || !!panel}
             onTouch={touch}
           />

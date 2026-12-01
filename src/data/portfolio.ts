@@ -28,14 +28,65 @@ export const contentLabels = {
   gameTitle: "ROHIT QUEST",
   playHint: "Hold a direction and tap Jump with your other thumb.",
   move: "Move",
+  left: "Left",
+  right: "Right",
+  rotateHint: "Rotate for a wider view",
+  dismissRotateHint: "Dismiss rotation hint",
+  sound: "Sound",
+  pause: "Pause",
+  resume: "Resume",
   moveHint: "HOLD / SLIDE",
   jump: "Jump",
   jumpHint: "TAP TO JUMP",
-  findLandmark: "Find a landmark",
+  findLandmark: "Move near a landmark to explore.",
   unavailableLink: "Not available",
   projectLinks: "Project links",
   resumeUnavailable: "The résumé is not available to download.",
 };
+
+export const questCopy = {
+  objective: "Discover 6 landmarks and collect 3 quest tokens.",
+  landmarks: "landmarks",
+  tokens: "tokens",
+  journal: "Adventure checklist",
+  discovered: "Discovered",
+  undiscovered: "Not yet discovered",
+  collected: "Collected",
+  tokenFound: "Quest token found",
+  landmarkFound: "Landmark discovered",
+  complete: "Quest complete",
+  celebration: "Adventure complete! All landmarks and tokens discovered.",
+  bonusCoins: "Bonus coins",
+  reset: "Reset adventure",
+  confirmReset: "Reset all saved discoveries, tokens, and coins?",
+  confirm: "Reset progress",
+  cancel: "Keep exploring",
+  resumed: "Adventure resumed. Your discoveries are saved on this device.",
+  resetDone:
+    "Fresh adventure. Discover the landmarks and find all three tokens!",
+};
+
+export const questTokens = [
+  {
+    id: "forest",
+    name: "Forest token",
+    platformX: 670,
+    clue: "Above the grassy platform before Skill Forest.",
+  },
+  {
+    id: "workshop",
+    name: "Builder token",
+    platformX: 2200,
+    clue: "Follow the rising coins between the castle and workshop.",
+  },
+  {
+    id: "kingdom",
+    name: "Explorer token",
+    platformX: 4140,
+    clue: "On the last grassy platform before Contact Kingdom.",
+  },
+] as const;
+export type QuestTokenId = (typeof questTokens)[number]["id"];
 
 export const navigation = [
   ["About", "about"],
